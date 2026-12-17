@@ -166,6 +166,7 @@ tested like any other. The installer is only run on a VM without Wazuh; upgradin
 ## Layout
 
 ```
+LICENSE                      MIT
 deploy.sh                    tofu apply + ansible-playbook site.yml
 terraform/                   main.tf (VM), versions.tf (pinned provider), tf.sh (token from vault)
 ansible/
@@ -183,3 +184,7 @@ tests/test_wazuh.yml         acceptance test
 - Wazuh passwords moved into ansible-vault
 - CI: `tofu validate`, `ansible-lint`, secret scan
 - Automated Wazuh upgrades
+
+## License
+
+[MIT](LICENSE). Wazuh itself is licensed separately by its authors (GPLv2); this repository only automates its installation.
