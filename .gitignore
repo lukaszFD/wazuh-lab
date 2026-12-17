@@ -1,0 +1,14 @@
+# Secrets — never commit
+ansible/.vault_pass
+ansible/host_vars/*/vault.yml
+# Site settings (addresses, users, storages) — template: local.yml.example
+ansible/host_vars/*/local.yml
+*.retry
+.env
+.DS_Store
+.idea/
+# OpenTofu state (local, not committed)
+terraform/.terraform/
+terraform/*.tfstate
+terraform/*.tfstate.*
+terraform/crash.log

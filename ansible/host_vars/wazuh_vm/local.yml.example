@@ -1,0 +1,33 @@
+---
+# ============================================================
+# wazuh_vm — site settings: copy to local.yml (gitignored) and edit.
+#   cp local.yml.example local.yml
+# Read by Ansible (host_vars) and by OpenTofu (terraform/main.tf).
+# Plain YAML: no Jinja in keys that OpenTofu reads (all except ansible_*).
+# Example addresses are from the documentation range 192.0.2.0/24.
+# ============================================================
+
+# --- Proxmox -------------------------------------------------------
+proxmox_host: 192.0.2.10                # Proxmox VE address
+proxmox_node: pve                       # node name as shown in the Proxmox UI
+proxmox_token_id: "wazuh-lab@pve!ansible"
+vm_id: 103                              # must match the token ACL /vms/<id>
+vm_bridge: vmbr0
+vm_os_storage: local-lvm                # fast storage (SSD/NVMe): system + indexer
+vm_logs_storage: hdd-storage            # big storage (HDD), content "images": /var/ossec/logs
+ubuntu_image_storage: local             # dir storage with content "import"
+
+# --- Network -------------------------------------------------------
+vm_ip_cidr: 192.0.2.60/24
+vm_gateway: 192.0.2.1
+vm_nameservers: "192.0.2.1"             # space-separated list
+wazuh_allowed_net: 192.0.2.0/24         # who may reach SSH and the Wazuh ports
+
+# --- Access --------------------------------------------------------
+vm_user: wazuhadmin
+vm_ssh_key_file: "~/.ssh/id_ed25519"    # private key on this machine; .pub goes to cloud-init
+
+# --- Ansible connection (derived) ------------------------------------
+ansible_host: "{{ vm_ip_cidr.split('/')[0] }}"
+ansible_user: "{{ vm_user }}"
+ansible_ssh_private_key_file: "{{ vm_ssh_key_file }}"
