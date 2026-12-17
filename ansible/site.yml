@@ -1,0 +1,4 @@
+---
+# wazuh-lab — configure the VM created by OpenTofu (terraform/) and install Wazuh.
+# Whole build: ../deploy.sh  (tofu apply, then this playbook)
+- import_playbook: 02_install_wazuh.yml

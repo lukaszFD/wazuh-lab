@@ -1,0 +1,27 @@
+---
+# ============================================================
+# wazuh_vm — sizing and pinned versions (committed, not site-specific).
+# Site settings (addresses, users, storages): local.yml (gitignored).
+# Secrets: vault.yml (ansible-vault, gitignored).
+# Read by Ansible and by OpenTofu (terraform/main.tf).
+# ============================================================
+
+# --- VM ----------------------------------------------------------
+vm_name: wazuh
+vm_cores: 4
+vm_memory_mb: 8192            # Wazuh all-in-one recommendation; ballooning off (JVM)
+vm_os_disk_gb: 30             # system, Wazuh, indexer data
+vm_logs_disk_gb: 100          # /var/ossec/logs (alerts/archives JSON history)
+vm_logs_label: wazuh-logs
+
+# --- Ubuntu cloud image (pinned) ----------------------------------
+ubuntu_release: release-20261213
+ubuntu_image_sha256: ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77e2
+# Import volume name: ubuntu-24.04-cloudimg-<ubuntu_release>.qcow2 (see README).
+
+# --- Wazuh (pinned) -----------------------------------------------
+wazuh_major: "4.14"
+wazuh_version: "4.14.11"
+wazuh_installer_url: "https://packages.wazuh.com/{{ wazuh_major }}/wazuh-install.sh"
+wazuh_indexer_heap: 4g            # half of the VM RAM
+wazuh_alerts_retention_days: 30   # indexer (fast disk); full history stays in /var/ossec/logs

@@ -1,0 +1,36 @@
+---
+# ============================================================
+# wazuh-lab — Proxmox API token check (read-only)
+# ============================================================
+# Shows what the token wazuh-lab@pve!ansible may do and whether
+# the storages are prepared. Never prints the secret (no_log).
+# Run: ansible-playbook tools/check_proxmox_token.yml
+# ============================================================
+- name: Check the Proxmox API token
+  hosts: wazuh_vm
+  gather_facts: false
+  vars:
+    pve_api: "https://{{ proxmox_host }}:8006/api2/json"
+    pve_auth: "PVEAPIToken={{ proxmox_token_id }}={{ proxmox_token_secret }}"
+  tasks:
+    - name: Query the API
+      ansible.builtin.uri:
+        url: "{{ pve_api }}/{{ item }}"
+        headers: { Authorization: "{{ pve_auth }}" }
+        validate_certs: false
+      delegate_to: localhost
+      no_log: true
+      register: pve_q
+      loop:
+        - version
+        - access/permissions
+        - "nodes/{{ proxmox_node }}/storage"
+        - cluster/resources?type=vm
+
+    - name: Report
+      ansible.builtin.debug:
+        msg:
+          version: "{{ pve_q.results[0].json.data.version }}"
+          permissions: "{{ pve_q.results[1].json.data | dict2items | map(attribute='key') | zip(pve_q.results[1].json.data | dict2items | map(attribute='value') | map('dict2items') | map('map', attribute='key') | map('sort') | map('join', ' ')) | map('join', ': ') | list }}"
+          storages: "{{ pve_q.results[2].json.data | map(attribute='storage') | zip(pve_q.results[2].json.data | map(attribute='content')) | map('join', ': ') | list }}"
+          visible_vms: "{{ pve_q.results[3].json.data | map(attribute='vmid') | list }}"

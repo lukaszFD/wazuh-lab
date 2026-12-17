@@ -1,0 +1,170 @@
+---
+# ============================================================
+# wazuh-lab — acceptance test of the Wazuh VM
+# ============================================================
+# Run from ansible/:  ansible-playbook ../tests/test_wazuh.yml
+# Every check prints PASS/FAIL; the play fails at the end if any
+# check failed. Read-only: changes nothing on Proxmox or the VM.
+#
+#   P1  Proxmox: VM {{ vm_id }} exists, named {{ vm_name }}, running
+#   P2  Proxmox: 4 cores, 8192 MB, balloon 0, onboot off
+#   P3  Proxmox: scsi0 on vm_os_storage, scsi1 on vm_logs_storage, sizes from main.yml
+#   N1  Dashboard https://<ip>/app/login answers 200
+#   N2  Wazuh API https://<ip>:55000/ answers 401 (up, needs auth)
+#   N3  Agent ports 1514 and 1515 open
+#   V1  wazuh-manager, wazuh-indexer, wazuh-dashboard, filebeat active
+#   V2  Wazuh version {{ wazuh_version }}
+#   V3  /var/ossec/logs is the HDD disk (label {{ vm_logs_label }}), owner wazuh
+#   V4  Indexer cluster health green, heap {{ wazuh_indexer_heap }}
+#   V5  ISM retention policy present
+#   V6  ufw active, default deny incoming
+#   V7  template single-node-system-indices present (new .opendistro-* stay green)
+# ============================================================
+
+- name: Test — Proxmox and network (from the Mac)
+  hosts: wazuh_vm
+  gather_facts: false
+  vars:
+    pve_api: "https://{{ proxmox_host }}:8006/api2/json/nodes/{{ proxmox_node }}"
+    pve_auth: "PVEAPIToken={{ proxmox_token_id }}={{ proxmox_token_secret }}"
+    vm_ip: "{{ vm_ip_cidr | split('/') | first }}"
+  tasks:
+    - name: Read VM status
+      ansible.builtin.uri:
+        url: "{{ pve_api }}/qemu/{{ vm_id }}/status/current"
+        headers: { Authorization: "{{ pve_auth }}" }
+        validate_certs: false
+        status_code: [200, 403, 500]
+      delegate_to: localhost
+      no_log: true
+      register: t_status
+
+    - name: Read VM config
+      ansible.builtin.uri:
+        url: "{{ pve_api }}/qemu/{{ vm_id }}/config"
+        headers: { Authorization: "{{ pve_auth }}" }
+        validate_certs: false
+        status_code: [200, 403, 500]
+      delegate_to: localhost
+      no_log: true
+      register: t_config
+
+    - name: Dashboard login page
+      ansible.builtin.uri:
+        url: "https://{{ vm_ip }}/app/login"
+        validate_certs: false
+        status_code: [-1, 200, 302, 401, 403, 404, 502, 503]
+        timeout: 10
+      delegate_to: localhost
+      register: t_dash
+      failed_when: false
+
+    - name: Wazuh API
+      ansible.builtin.uri:
+        url: "https://{{ vm_ip }}:55000/"
+        validate_certs: false
+        status_code: [-1, 200, 401, 403, 404, 502, 503]
+        timeout: 10
+      delegate_to: localhost
+      register: t_api
+      failed_when: false
+
+    - name: Agent ports
+      ansible.builtin.wait_for:
+        host: "{{ vm_ip }}"
+        port: "{{ item }}"
+        timeout: 5
+      delegate_to: localhost
+      loop: [1514, 1515]
+      register: t_ports
+      failed_when: false
+
+    - name: Evaluate
+      ansible.builtin.set_fact:
+        t_results: >-
+          {{ {
+            'P1 VM exists, name ' ~ vm_name ~ ', running':
+              t_status.status == 200 and t_status.json.data.name == vm_name and t_status.json.data.status == 'running',
+            'P2 cores 4, memory 8192, balloon 0, onboot off':
+              t_config.status == 200
+              and (t_config.json.data.cores | int) == vm_cores
+              and (t_config.json.data.memory | int) == vm_memory_mb
+              and (t_config.json.data.balloon | default(-1) | int) == 0
+              and (t_config.json.data.onboot | default(0) | int) == 0,
+            'P3 scsi0 ' ~ vm_os_disk_gb ~ 'G ' ~ vm_os_storage ~ ', scsi1 ' ~ vm_logs_disk_gb ~ 'G ' ~ vm_logs_storage:
+              t_config.status == 200
+              and (t_config.json.data.scsi0 | default('')) is search('^' ~ vm_os_storage ~ ':.*size=' ~ vm_os_disk_gb ~ 'G')
+              and (t_config.json.data.scsi1 | default('')) is search('^' ~ vm_logs_storage ~ ':.*size=' ~ vm_logs_disk_gb ~ 'G'),
+            'N1 dashboard /app/login = 200 (got ' ~ (t_dash.status | default('none')) ~ ')':
+              (t_dash.status | default(-1)) == 200,
+            'N2 Wazuh API :55000 = 401 (got ' ~ (t_api.status | default('none')) ~ ')':
+              (t_api.status | default(-1)) == 401,
+            'N3 agent ports 1514 and 1515 open':
+              t_ports.results | selectattr('state', 'defined') | selectattr('state', 'equalto', 'started') | list | length == 2
+          } }}
+
+- name: Test — inside the VM (SSH)
+  hosts: wazuh_vm
+  gather_facts: false
+  become: true
+  ignore_unreachable: true
+  tasks:
+    - name: Collect state
+      ansible.builtin.shell: |
+        set -u
+        echo "SERVICES=$(for s in wazuh-manager wazuh-indexer wazuh-dashboard filebeat; do systemctl is-active $s; done | sort -u | tr '\n' ' ')"
+        echo "VERSION=$(/var/ossec/bin/wazuh-control info -v 2>/dev/null)"
+        echo "LOGSLABEL=$(findmnt -n -o SOURCE --target /var/ossec/logs | xargs -r blkid -s LABEL -o value 2>/dev/null)"
+        echo "LOGSMNT=$(findmnt -n -o TARGET --target /var/ossec/logs)"
+        echo "LOGSOWNER=$(stat -c %U /var/ossec/logs 2>/dev/null)"
+        echo "HEAP=$(grep -E '^-Xmx' /etc/wazuh-indexer/jvm.options 2>/dev/null)"
+        PASS=$(tar -O -xf /root/wazuh-install-files.tar wazuh-install-files/wazuh-passwords.txt 2>/dev/null | awk -F"'" '/indexer_username: .admin./{getline; print $2}')
+        echo "HEALTH=$(curl -sk -u "admin:$PASS" https://127.0.0.1:9200/_cluster/health 2>/dev/null | grep -oE '"status":"[a-z]+"')"
+        echo "ISM=$(curl -sk -o /dev/null -w '%{http_code}' -u "admin:$PASS" https://127.0.0.1:9200/_plugins/_ism/policies/wazuh-alerts-retention 2>/dev/null)"
+        echo "TPL=$(curl -sk -o /dev/null -w '%{http_code}' --cert /etc/wazuh-indexer/certs/admin.pem --key /etc/wazuh-indexer/certs/admin-key.pem https://127.0.0.1:9200/_index_template/single-node-system-indices 2>/dev/null)"
+        echo "UFW=$(ufw status verbose 2>/dev/null | grep -E '^(Status|Default):' | tr '\n' ' ')"
+      args: { executable: /bin/bash }
+      register: t_vm
+      changed_when: false
+      failed_when: false
+      no_log: true   # the shell holds the indexer admin password
+
+    - name: Parse
+      ansible.builtin.set_fact:
+        v: "{{ dict(t_vm.stdout_lines | default([]) | map('regex_replace', '^([A-Z]+)=(.*)$', '\\1\u0001\\2') | map('split', '\u0001') | list) }}"
+
+    - name: Evaluate
+      ansible.builtin.set_fact:
+        t_vm_results: >-
+          {{ {
+            'V1 services active (got: ' ~ (v.SERVICES | default('unreachable') | trim) ~ ')':
+              (v.SERVICES | default('') | trim) == 'active',
+            'V2 Wazuh version ' ~ wazuh_version ~ ' (got: ' ~ (v.VERSION | default('none')) ~ ')':
+              (v.VERSION | default('')) == 'v' ~ wazuh_version,
+            'V3 /var/ossec/logs on HDD label ' ~ vm_logs_label ~ ', owner wazuh (got: ' ~ (v.LOGSLABEL | default('')) ~ ' ' ~ (v.LOGSMNT | default('')) ~ ' ' ~ (v.LOGSOWNER | default('')) ~ ')':
+              (v.LOGSLABEL | default('')) == vm_logs_label and (v.LOGSMNT | default('')) == '/var/ossec/logs' and (v.LOGSOWNER | default('')) == 'wazuh',
+            'V4 indexer green, heap ' ~ wazuh_indexer_heap ~ ' (got: ' ~ (v.HEALTH | default('none')) ~ ' ' ~ (v.HEAP | default('')) ~ ')':
+              (v.HEALTH | default('')) == '"status":"green"' and (v.HEAP | default('')) == '-Xmx' ~ wazuh_indexer_heap,
+            'V5 ISM retention policy (got HTTP ' ~ (v.ISM | default('none')) ~ ')':
+              (v.ISM | default('')) == '200',
+            'V6 ufw active, deny incoming (got: ' ~ (v.UFW | default('none') | trim) ~ ')':
+              (v.UFW | default('')) is search('Status: active') and 'deny (incoming)' in (v.UFW | default('')),
+            'V7 template single-node-system-indices (got HTTP ' ~ (v.TPL | default('none')) ~ ')':
+              (v.TPL | default('')) == '200'
+          } }}
+      when: t_vm is not unreachable
+
+    - name: Mark VM checks unreachable
+      ansible.builtin.set_fact:
+        t_vm_results: { 'V1-V7 VM unreachable over SSH': false }
+      when: t_vm is unreachable
+
+    - name: Summary
+      ansible.builtin.debug:
+        msg: "{{ (t_results | combine(t_vm_results)) | dict2items | map(attribute='key') | zip((t_results | combine(t_vm_results)) | dict2items | map(attribute='value') | map('ternary', 'PASS', 'FAIL')) | map('reverse') | map('join', '  ') | list + ['RESULT: ' ~ ((t_results | combine(t_vm_results)) | dict2items | selectattr('value') | list | length) ~ '/' ~ ((t_results | combine(t_vm_results)) | length) ~ ' passed'] }}"
+
+    - name: Fail if any check failed
+      ansible.builtin.assert:
+        that: (t_results | combine(t_vm_results)).values() | select('equalto', false) | list | length == 0
+        fail_msg: "Wazuh VM test FAILED"
+        success_msg: "Wazuh VM test PASSED"
