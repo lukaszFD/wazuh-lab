@@ -1,92 +1,185 @@
 # wazuh-lab
 
-Infrastructure as code for a self-hosted **Wazuh** (SIEM/XDR) used to audit the security of
-[Cyber Sentinel](https://github.com/lukaszFD/cyber-sentinel) and of the computers on the home LAN.
+**Self-hosted Wazuh SIEM/XDR on Proxmox, as code.** OpenTofu builds the VM, Ansible installs and hardens
+Wazuh, and an acceptance test proves the result. Made for auditing the security of a home lab:
+the [Cyber Sentinel](https://github.com/lukaszFD/cyber-sentinel) stack and the computers on the LAN.
 
-| Part | Tool | Where |
+- **Rebuildable** — one command from an empty Proxmox to a working Wazuh; re-running changes nothing.
+- **Pinned** — Wazuh version and the Ubuntu cloud image (release + SHA256) are fixed; upgrades are deliberate.
+- **Least privilege** — a dedicated Proxmox API token that can touch only this VM, its storages and its bridge.
+- **No site data in git** — addresses, users, keys and storages live in a gitignored `local.yml`; secrets in ansible-vault.
+- **Tested** — 13 read-only checks, run before (baseline) and after every change.
+
+## How it fits together
+
+```mermaid
+flowchart LR
+  subgraph mac["Control machine"]
+    tf["terraform/ (OpenTofu)"]
+    an["ansible/"]
+    t["tests/test_wazuh.yml"]
+    cfg["host_vars/wazuh_vm<br/>main.yml · local.yml · vault.yml"]
+  end
+  subgraph pve["Proxmox VE"]
+    vm["VM wazuh<br/>Ubuntu 24.04"]
+    ssd[("fast storage<br/>system + indexer")]
+    hdd[("HDD storage<br/>/var/ossec/logs")]
+  end
+  agents["Wazuh agents<br/>(servers, PCs)"]
+  cfg --> tf & an & t
+  tf -- "Proxmox API (token)" --> vm
+  an -- SSH --> vm
+  t -- "API, HTTPS, SSH" --> vm
+  vm --- ssd & hdd
+  agents -- "1514/1515" --> vm
+```
+
+| Layer | Tool | Owns |
 |---|---|---|
-| VM on Proxmox (hardware, disks, cloud-init) | OpenTofu + `bpg/proxmox` | `terraform/` |
-| Everything inside the VM (log disk, firewall, Wazuh, tuning) | Ansible | `ansible/` |
-| Acceptance test | Ansible | `tests/test_wazuh.yml` |
+| VM | OpenTofu + [`bpg/proxmox`](https://registry.terraform.io/providers/bpg/proxmox) | hardware, disks, cloud-init (IP, user, SSH key), power state |
+| Inside the VM | Ansible | log disk, firewall, Wazuh install, indexer tuning, retention |
+| Proof | Ansible (`tests/`) | Proxmox config, ports, services, versions, disks, cluster health, firewall |
 
-Settings live in the Ansible host_vars of `wazuh_vm`, and OpenTofu reads the same files:
-
-| File | What | In git |
-|---|---|---|
-| `main.yml` | sizing, pinned versions | yes |
-| `local.yml` | this site: Proxmox address/node/storages, VM IP, DNS, SSH user and key | **no** — copy `local.yml.example` |
-| `vault.yml` | Proxmox token secret (ansible-vault) | **no** — template `vault.yml.example` |
-
-## The VM
+## What gets built
 
 | | |
 |---|---|
-| Proxmox | VM `wazuh`, VMID from `local.yml` (default 103) |
-| OS | Ubuntu 24.04 cloud image (pinned release + SHA256) |
-| CPU / RAM | 4 cores (`host`), 8 GB, no ballooning |
-| Disk `scsi0` | 30 GB on the fast storage (`vm_os_storage`) — system, Wazuh, indexer data (alerts kept 30 days) |
-| Disk `scsi1` | 100 GB on the big storage (`vm_logs_storage`) — mounted at `/var/ossec/logs` (full alert/archive history) |
-| Network | static IP, gateway and DNS from `local.yml` (cloud-init) |
-| Wazuh | 4.14.11 all-in-one: indexer, server (manager + filebeat), dashboard |
-| Firewall | ufw: deny incoming; 22, 443, 1514, 1515, 55000 only from `wazuh_allowed_net` |
-| Start on boot | off — start the VM for an audit |
+| OS | Ubuntu 24.04 LTS cloud image |
+| CPU / RAM | 4 cores (`host`), 8 GB, ballooning off (the indexer JVM wants fixed memory) |
+| System disk | 30 GB on fast storage — OS, Wazuh, indexer data |
+| Log disk | 100 GB on HDD storage at `/var/ossec/logs` — full alert/archive history (JSON) |
+| Wazuh | 4.14.11 all-in-one: indexer, server (manager + Filebeat), dashboard |
+| Indexer | heap 4g; alert indices deleted after 30 days (history stays on the HDD); single-node replica settings, so the cluster stays green |
+| Firewall | ufw, deny incoming; SSH 22, dashboard 443, agents 1514/1515, API 55000 — only from your LAN |
+| Access | SSH with your key only (no passwords); Wazuh passwords generated on the VM |
+| Power | not started with Proxmox — run it when you audit |
 
-## One-time setup (root on Proxmox)
+## Requirements
 
-Replace `<fast-storage>`, `<hdd-storage>` and `<node>` with your values (the same as in `local.yml`).
+- Proxmox VE 8.3+ (tested on 9.1) with: a fast storage for VM disks, an HDD storage that may hold VM disks, a dir storage with content `import`, a bridge.
+- About 8 GB of free RAM while the VM runs, ~30 GB fast + 100 GB HDD space.
+- Control machine: [OpenTofu](https://opentofu.org) ≥ 1.8, Ansible (ansible-core 2.17+, collections `community.general`, `ansible.posix`), Python with PyYAML, an SSH key.
+
+## Quick start
+
+### 1. Proxmox (once, as root)
+
+Replace `<fast-storage>`, `<hdd-storage>` and `<node>` with your values (the same you put in `local.yml`).
 
 ```bash
-# API token with access only to VM 103, its storages and vmbr0
+# Role + user + token limited to VM 103, its storages and vmbr0
 pveum role add WazuhLab -privs "VM.Allocate VM.Audit VM.Console VM.PowerMgmt VM.Config.CDROM VM.Config.CPU VM.Config.Cloudinit VM.Config.Disk VM.Config.HWType VM.Config.Memory VM.Config.Network VM.Config.Options Datastore.AllocateSpace Datastore.Audit SDN.Use"
-pveum user add wazuh-lab@pve --comment "wazuh-lab Ansible"
+pveum user add wazuh-lab@pve --comment "wazuh-lab automation"
 for p in /vms/103 /storage/local /storage/<fast-storage> /storage/<hdd-storage> /sdn/zones/localnetwork/vmbr0; do pveum acl modify $p -user wazuh-lab@pve -role WazuhLab; done
-pveum user token add wazuh-lab@pve ansible --privsep 0
+pveum user token add wazuh-lab@pve ansible --privsep 0          # note the secret
 
-# Storage content types (needs Sys.Modify, so not done by the token)
+# Storage content types (needs Sys.Modify, which the token does not get)
 pvesm set local --content vztmpl,iso,backup,import
 pvesm set <hdd-storage> --content backup,images
 
-# Ubuntu cloud image as an import volume (needs Datastore.AllocateTemplate + Sys.Modify)
+# Pinned Ubuntu cloud image as an import volume (checksum verified by Proxmox)
 pvesh create /nodes/<node>/storage/local/download-url --content import \
   --filename ubuntu-24.04-cloudimg-release-20261213.qcow2 \
   --url https://cloud-images.ubuntu.com/releases/noble/release-20261213/ubuntu-24.04-server-cloudimg-amd64.img \
   --checksum ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77e2 --checksum-algorithm sha256
 ```
 
-## One-time setup (Mac)
+### 2. Control machine (once)
 
 ```bash
-brew install opentofu
 cd ansible
-cp host_vars/wazuh_vm/local.yml.example host_vars/wazuh_vm/local.yml   # then edit: addresses, user, key, storages
-openssl rand -base64 32 > .vault_pass && chmod 600 .vault_pass     # keep a copy in a password manager
-ansible-vault create host_vars/wazuh_vm/vault.yml                  # proxmox_token_secret: "..."
-ansible-playbook tools/check_proxmox_token.yml                     # token + storages, read-only
+cp host_vars/wazuh_vm/local.yml.example host_vars/wazuh_vm/local.yml   # edit: Proxmox, IP, DNS, user, key, storages
+openssl rand -base64 32 > .vault_pass && chmod 600 .vault_pass        # keep a copy in a password manager
+ansible-vault create host_vars/wazuh_vm/vault.yml                     # proxmox_token_secret: "<secret>"
+ansible-playbook tools/check_proxmox_token.yml                        # read-only: token rights + storages
 cd ../terraform && tofu init
 ```
 
-## Build, test, change
+### 3. Build and test
 
 ```bash
-./deploy.sh                                   # tofu apply (VM) + ansible-playbook site.yml (Wazuh)
-terraform/tf.sh plan                          # VM drift / planned changes
-cd ansible && ansible-playbook ../tests/test_wazuh.yml   # acceptance test, read-only
+./deploy.sh                                              # tofu apply (VM), then Ansible (Wazuh) — ~20 min first time
+cd ansible && ansible-playbook ../tests/test_wazuh.yml   # expect: RESULT: 13/13 passed
 ```
 
-`terraform/tf.sh` passes the Proxmox token from ansible-vault to OpenTofu through the environment only.
-The VM has `prevent_destroy`: deleting it (and all Wazuh data) means removing that guard on purpose.
+## Day to day
+
+| Task | Command |
+|---|---|
+| Start the VM for an audit / reconcile everything | `./deploy.sh` (OpenTofu starts the VM; Ansible fixes any drift inside) |
+| See VM drift without changing anything | `terraform/tf.sh plan` |
+| Check the whole setup | `cd ansible && ansible-playbook ../tests/test_wazuh.yml` |
+| Stop the VM after an audit | Proxmox UI → Shutdown (or `qm shutdown <vm_id>` on the node) |
+| Wazuh admin password | see [Logging in](#logging-in) |
+
+`terraform/tf.sh` runs `tofu` with the token read from ansible-vault into the process environment only — it is never written
+to disk or printed. The VM has `prevent_destroy`: deleting it (and all Wazuh data) means removing that guard on purpose.
 
 ## Logging in
 
-Dashboard: `https://<vm-ip>` (self-signed certificate), user `admin`. The installer generates all
-passwords and keeps them only on the VM:
+- **Dashboard:** `https://<vm-ip>` (self-signed certificate), user `admin`.
+- **Passwords:** generated by the Wazuh installer and kept only on the VM (`/root/wazuh-install-files.tar`, root, 0600):
 
-```bash
-ssh <vm_user>@<vm-ip> \
-  "sudo tar -O -xf /root/wazuh-install-files.tar wazuh-install-files/wazuh-passwords.txt"
+  ```bash
+  ssh <vm_user>@<vm-ip> "sudo tar -O -xf /root/wazuh-install-files.tar wazuh-install-files/wazuh-passwords.txt"
+  ```
+- **SSH:** `<vm_user>@<vm-ip>` with the key from `local.yml`; `sudo` without a password. The host key is pinned on first contact
+  (`StrictHostKeyChecking=accept-new`); after rebuilding the VM remove the old one with `ssh-keygen -R <vm-ip>`.
+
+## Configuration
+
+All settings are Ansible host_vars of `wazuh_vm`; OpenTofu reads the same YAML.
+
+| File | Content | In git |
+|---|---|---|
+| `ansible/host_vars/wazuh_vm/main.yml` | sizing, pinned Wazuh and Ubuntu versions, retention, heap | yes |
+| `ansible/host_vars/wazuh_vm/local.yml` | your site: Proxmox address/node/storages, VMID, VM IP, gateway, DNS, allowed network, SSH user and key | **no** — from `local.yml.example` |
+| `ansible/host_vars/wazuh_vm/vault.yml` | Proxmox token secret (ansible-vault) | **no** — from `vault.yml.example` |
+| `ansible/.vault_pass` | vault password | **no** |
+| `terraform/*.tfstate` | OpenTofu state (local) | **no** |
+
+## Security model
+
+- The Proxmox token has a custom role on `/vms/<vm_id>`, three storages and one bridge — no `Sys.Modify`, no other VMs.
+- Secrets exist only in ansible-vault (token) and on the VM (Wazuh passwords). Playbooks that touch them use `no_log`.
+- SSH: key only, host key pinned. Wazuh ports and SSH are reachable only from `wazuh_allowed_net`.
+- Wazuh is installed by its official installer for the pinned version; the playbook refuses an installer for any other version.
+- The public repo carries no site data; `local.yml.example` uses the documentation range `192.0.2.0/24`.
+
+## Testing
+
+`tests/test_wazuh.yml` is read-only and prints `PASS`/`FAIL` per check, then `RESULT: n/13 passed`:
+
+| Check | What |
+|---|---|
+| P1–P3 | VM exists and runs; cores, memory, no ballooning, not on boot; disk sizes and storages |
+| N1–N3 | dashboard login page 200, Wazuh API 401 (up, needs auth), agent ports 1514/1515 open |
+| V1–V7 | services active; Wazuh version; log disk mounted and owned by `wazuh`; indexer green with the set heap; retention policy; ufw active with deny incoming; system-index replica template |
+
+Every change: run the test first (baseline must show the problem), deploy, run it again, deploy once more (must be `changed=0`).
+
+## Versions and upgrades
+
+Bumping Wazuh (`wazuh_major`, `wazuh_version`) or Ubuntu (`ubuntu_release`, `ubuntu_image_sha256`) in `main.yml` is its own change,
+tested like any other. The installer is only run on a VM without Wazuh; upgrading an existing installation is not automated yet.
+
+## Layout
+
+```
+deploy.sh                    tofu apply + ansible-playbook site.yml
+terraform/                   main.tf (VM), versions.tf (pinned provider), tf.sh (token from vault)
+ansible/
+  02_install_wazuh.yml       everything inside the VM
+  site.yml                   entry point
+  hosts.ini                  inventory (no site data)
+  host_vars/wazuh_vm/        main.yml, local.yml.example, vault.yml.example
+  tools/check_proxmox_token.yml
+tests/test_wazuh.yml         acceptance test
 ```
 
-## Versions
+## Roadmap
 
-Wazuh is pinned in `host_vars/wazuh_vm/main.yml` (`wazuh_version`); the playbook refuses an installer
-that would install anything else. Ubuntu is pinned by release and SHA256. Bumping either is its own tested change.
+- Wazuh agents for the Cyber Sentinel hosts and LAN computers
+- Wazuh passwords moved into ansible-vault
+- CI: `tofu validate`, `ansible-lint`, secret scan
+- Automated Wazuh upgrades
