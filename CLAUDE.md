@@ -30,7 +30,9 @@ It is a separate project: no code, secrets or inventory is shared with Cyber Sen
 - API token `proxmox_token_id` (local.yml), role `WazuhLab`, only on `/vms/<vm_id>`, the three storages from local.yml,
   `/sdn/zones/localnetwork/vmbr0`. No `Sys.Modify`: storage config and image download are one-time root steps (README).
 - Disks: `scsi0` 30 GB on `vm_os_storage` (fast: system, Wazuh, indexer data); `scsi1` 100 GB on `vm_logs_storage` (HDD)
-  mounted at `/var/ossec/logs` (alerts/archives JSON, long history).
+  mounted at `/var/ossec/logs` (alerts/archives JSON, long history). The vulnerability feed (`/var/ossec/queue/vd`,
+  `vd_updater`, ~11 GB, double during updates) is bind-mounted from `/var/ossec/logs/vd-store` on the HDD: it filled the
+  system disk once. wazuh-manager has a drop-in `RequiresMountsFor` those paths.
 - SSH to the VM: `vm_user` with `vm_ssh_key_file` from local.yml (cloud-init). The key's passphrase is the user's: if `ssh-add -l` is empty, ask the user to load it (`csk`).
 
 ## Running

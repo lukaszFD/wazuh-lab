@@ -19,6 +19,9 @@
 #   V5  ISM retention policy present
 #   V6  ufw active, default deny incoming
 #   V7  template single-node-system-indices present (new .opendistro-* stay green)
+#   V8  vulnerability feed (/var/ossec/queue/vd, vd_updater) on the HDD disk,
+#       wazuh-manager waits for those mounts
+#   V9  system disk / below 85% used
 # ============================================================
 
 - name: Test — Proxmox and network (from the Mac)
@@ -122,6 +125,9 @@
         echo "HEALTH=$(curl -sk -u "admin:$PASS" https://127.0.0.1:9200/_cluster/health 2>/dev/null | grep -oE '"status":"[a-z]+"')"
         echo "ISM=$(curl -sk -o /dev/null -w '%{http_code}' -u "admin:$PASS" https://127.0.0.1:9200/_plugins/_ism/policies/wazuh-alerts-retention 2>/dev/null)"
         echo "TPL=$(curl -sk -o /dev/null -w '%{http_code}' --cert /etc/wazuh-indexer/certs/admin.pem --key /etc/wazuh-indexer/certs/admin-key.pem https://127.0.0.1:9200/_index_template/single-node-system-indices 2>/dev/null)"
+        echo "VDDEV=$(for d in vd vd_updater; do [ "$(stat -c %d /var/ossec/queue/$d 2>/dev/null)" = "$(stat -c %d /var/ossec/logs)" ] && echo hdd || echo system; done | sort -u | tr '\n' ' ')"
+        echo "VDREQ=$(systemctl show -p RequiresMountsFor --value wazuh-manager 2>/dev/null)"
+        echo "ROOTUSE=$(df --output=pcent / | tail -1 | tr -dc 0-9)"
         echo "UFW=$(ufw status verbose 2>/dev/null | grep -E '^(Status|Default):' | tr '\n' ' ')"
       args: { executable: /bin/bash }
       register: t_vm
@@ -150,13 +156,19 @@
             'V6 ufw active, deny incoming (got: ' ~ (v.UFW | default('none') | trim) ~ ')':
               (v.UFW | default('')) is search('Status: active') and 'deny (incoming)' in (v.UFW | default('')),
             'V7 template single-node-system-indices (got HTTP ' ~ (v.TPL | default('none')) ~ ')':
-              (v.TPL | default('')) == '200'
+              (v.TPL | default('')) == '200',
+            'V8 vulnerability feed on HDD, manager waits for it (got: ' ~ (v.VDDEV | default('none') | trim) ~ '; ' ~ (v.VDREQ | default('')) ~ ')':
+              (v.VDDEV | default('') | trim) == 'hdd'
+              and '/var/ossec/queue/vd ' in ((v.VDREQ | default('')) ~ ' ')
+              and '/var/ossec/queue/vd_updater ' in ((v.VDREQ | default('')) ~ ' '),
+            'V9 system disk below 85% used (got: ' ~ (v.ROOTUSE | default('none')) ~ '%)':
+              (v.ROOTUSE | default(100) | int) < 85
           } }}
       when: t_vm is not unreachable
 
     - name: Mark VM checks unreachable
       ansible.builtin.set_fact:
-        t_vm_results: { 'V1-V7 VM unreachable over SSH': false }
+        t_vm_results: { 'V1-V9 VM unreachable over SSH': false }
       when: t_vm is unreachable
 
     - name: Summary
