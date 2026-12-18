@@ -23,7 +23,7 @@ flowchart LR
   subgraph pve["Proxmox VE"]
     vm["VM wazuh<br/>Ubuntu 24.04"]
     ssd[("fast storage<br/>system + indexer")]
-    hdd[("HDD storage<br/>/var/ossec/logs")]
+    hdd[("HDD storage<br/>/var/ossec/logs<br/>vulnerability feed")]
   end
   agents["Wazuh agents<br/>(servers, PCs)"]
   cfg --> tf & an & t
@@ -47,7 +47,7 @@ flowchart LR
 | OS | Ubuntu 24.04 LTS cloud image |
 | CPU / RAM | 4 cores (`host`), 8 GB, ballooning off (the indexer JVM wants fixed memory) |
 | System disk | 30 GB on fast storage — OS, Wazuh, indexer data |
-| Log disk | 100 GB on HDD storage at `/var/ossec/logs` — full alert/archive history (JSON) |
+| Log disk | 100 GB on HDD storage at `/var/ossec/logs` — full alert/archive history (JSON); also the vulnerability feed (`/var/ossec/queue/vd`, `vd_updater`, ~11 GB and as much again during an update), bind-mounted from `/var/ossec/logs/vd-store` — on the 30 GB system disk it filled `/` |
 | Wazuh | 4.14.11 all-in-one: indexer, server (manager + Filebeat), dashboard |
 | Indexer | heap 4g; alert indices deleted after 30 days (history stays on the HDD); single-node replica settings, so the cluster stays green |
 | Firewall | ufw, deny incoming; SSH 22, dashboard 443, agents 1514/1515, API 55000 — only from your LAN |
@@ -148,13 +148,13 @@ All settings are Ansible host_vars of `wazuh_vm`; OpenTofu reads the same YAML.
 
 ## Testing
 
-`tests/test_wazuh.yml` is read-only and prints `PASS`/`FAIL` per check, then `RESULT: n/13 passed`:
+`tests/test_wazuh.yml` is read-only and prints `PASS`/`FAIL` per check, then `RESULT: n/15 passed`:
 
 | Check | What |
 |---|---|
 | P1–P3 | VM exists and runs; cores, memory, no ballooning, not on boot; disk sizes and storages |
 | N1–N3 | dashboard login page 200, Wazuh API 401 (up, needs auth), agent ports 1514/1515 open |
-| V1–V7 | services active; Wazuh version; log disk mounted and owned by `wazuh`; indexer green with the set heap; retention policy; ufw active with deny incoming; system-index replica template |
+| V1–V9 | services active; Wazuh version; log disk mounted and owned by `wazuh`; indexer green with the set heap; retention policy; ufw active with deny incoming; system-index replica template; vulnerability feed on the HDD and the manager bound to those mounts; system disk below 85% used |
 
 Every change: run the test first (baseline must show the problem), deploy, run it again, deploy once more (must be `changed=0`).
 
