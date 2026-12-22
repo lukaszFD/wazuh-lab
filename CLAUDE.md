@@ -24,6 +24,7 @@ It is a separate project: no code, secrets or inventory is shared with Cyber Sen
   - `host_vars/wazuh_vm/vault.yml` — ansible-vault, gitignored, never commit or print. Template: `vault.yml.example`.
   - `tools/check_proxmox_token.yml` — read-only check of the API token and storages.
 - `tests/test_wazuh.yml` — the acceptance test (Proxmox config, ports, services, mounts, indexer health).
+- `config/` — copies of what runs on the manager for the Cyber Sentinel agents (group `cyber-sentinel` agent.conf, `local_rules.xml`, dashboard ndjson). The live files are the source; after a change on the manager export them again. `tests/test_cs_monitoring.yml` checks copy == live. Never put site values (IPs) into them: an export of the index pattern carries the VM address, so it is left out.
 
 ## Proxmox access
 

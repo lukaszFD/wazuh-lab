@@ -1,0 +1,85 @@
+---
+# ============================================================
+# wazuh-lab — the Cyber Sentinel monitoring on the manager equals the
+# copies in config/ (rules, group config, dashboard)
+# ============================================================
+# Run from ansible/:  ansible-playbook ../tests/test_cs_monitoring.yml
+# Read-only. Every check prints PASS/FAIL; the play fails at the end if any
+# check failed. A FAIL means someone changed the live setup (or the copy):
+# export the live file again or restore the copy (README, Cyber Sentinel
+# monitoring).
+#
+#   M1  /var/ossec/etc/rules/local_rules.xml == config/manager/rules/local_rules.xml
+#   M2  /var/ossec/etc/shared/cyber-sentinel/agent.conf
+#         == config/manager/shared/cyber-sentinel/agent.conf
+#   M3  the rules load: wazuh-analysisd -t passes; 100200 and 100201 present
+#   M4  every saved object of config/dashboard/cyber-sentinel-after-deploy.ndjson
+#       exists in the dashboard (same type and id)
+# ============================================================
+
+- name: Test — Cyber Sentinel monitoring copies
+  hosts: wazuh_vm
+  gather_facts: false
+  become: true
+  vars:
+    repo: "{{ playbook_dir }}/.."
+    ndjson: "{{ repo }}/config/dashboard/cyber-sentinel-after-deploy.ndjson"
+  tasks:
+    - name: Live rules and group config
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - /var/ossec/etc/rules/local_rules.xml
+        - /var/ossec/etc/shared/cyber-sentinel/agent.conf
+      register: m_live
+      failed_when: false
+
+    - name: Rules load
+      ansible.builtin.command: /var/ossec/bin/wazuh-analysisd -t
+      register: m_analysisd
+      changed_when: false
+      failed_when: false
+
+    # Same way as 02_install_wazuh.yml: the admin password never leaves the VM.
+    - name: Saved objects in the dashboard
+      ansible.builtin.shell:
+        cmd: |
+          set -o pipefail
+          P=$(tar -O -xf /root/wazuh-install-files.tar wazuh-install-files/wazuh-passwords.txt \
+              | grep -A1 "indexer_username: 'admin'" | sed -n "s/.*indexer_password: '\(.*\)'/\1/p")
+          for t in search visualization dashboard; do
+            curl -sk -u "admin:$P" -H 'osd-xsrf: true' \
+              "https://127.0.0.1/api/saved_objects/_find?type=$t&per_page=1000&fields=title" \
+              | python3 -c 'import sys,json; [print(o["type"]+"/"+o["id"]) for o in json.load(sys.stdin).get("saved_objects",[])]'
+          done
+        executable: /bin/bash
+      register: m_objects
+      changed_when: false
+      failed_when: false
+      no_log: false
+
+    - name: Evaluate
+      ansible.builtin.set_fact:
+        m_results: >-
+          {{ {
+            'M1 local_rules.xml equals the copy':
+              (m_live.results[0].content | default('') | b64decode) == lookup('file', repo ~ '/config/manager/rules/local_rules.xml', rstrip=False),
+            'M2 cyber-sentinel agent.conf equals the copy':
+              (m_live.results[1].content | default('') | b64decode) == lookup('file', repo ~ '/config/manager/shared/cyber-sentinel/agent.conf', rstrip=False),
+            'M3 rules load, 100200 and 100201 present':
+              m_analysisd.rc == 0
+              and 'rule id="100200"' in (m_live.results[0].content | default('') | b64decode)
+              and 'rule id="100201"' in (m_live.results[0].content | default('') | b64decode),
+            'M4 dashboard objects present':
+              (lookup('file', ndjson).splitlines() | map('from_json') | map(attribute='type') | zip(lookup('file', ndjson).splitlines() | map('from_json') | map(attribute='id')) | map('join', '/') | list)
+              | difference(m_objects.stdout_lines) | length == 0
+          } }}
+
+    - name: Summary
+      ansible.builtin.debug:
+        msg: "{{ m_results | dict2items | map(attribute='key') | zip(m_results | dict2items | map(attribute='value') | map('ternary', 'PASS', 'FAIL')) | map('reverse') | map('join', '  ') | list + ['RESULT: ' ~ (m_results | dict2items | selectattr('value') | list | length) ~ '/' ~ (m_results | length) ~ ' passed'] }}"
+
+    - name: Fail if any check failed
+      ansible.builtin.assert:
+        that: m_results.values() | select('equalto', false) | list | length == 0
+        quiet: true

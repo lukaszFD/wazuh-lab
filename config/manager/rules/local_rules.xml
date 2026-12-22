@@ -1,0 +1,36 @@
+<!-- Local rules -->
+
+<!-- Modify it at your will. -->
+<!-- Copyright (C) 2015, Wazuh Inc. -->
+
+<!-- Example -->
+<group name="local,syslog,sshd,">
+
+  <!--
+  Dec 10 01:02:02 host sshd[1234]: Failed none for root from 1.1.1.1 port 1066 ssh2
+  -->
+  <rule id="100001" level="5">
+    <if_sid>5716</if_sid>
+    <srcip>1.1.1.1</srcip>
+    <description>sshd: authentication failed from IP 1.1.1.1.</description>
+    <group>authentication_failed,pci_dss_10.2.4,pci_dss_10.2.5,</group>
+  </rule>
+
+</group>
+
+<!-- Cyber Sentinel (dev_vm, uat_vm, rpi5-prod; group cyber-sentinel): what a deploy changed.
+     FIM parents: 550 modified, 553 deleted, 554 added. -->
+<group name="cyber_sentinel,syscheck,">
+  <rule id="100200" level="7">
+    <if_sid>550,553,554</if_sid>
+    <field name="file" type="pcre2">^/home/hunter/(docker-compose-cyber-sentinel\.yml|config/|ai_config_ui/)</field>
+    <description>Cyber Sentinel: stack configuration changed ($(file))</description>
+    <group>cs_deploy_change,</group>
+  </rule>
+  <rule id="100201" level="12">
+    <if_sid>550,553,554</if_sid>
+    <field name="file" type="pcre2">^(/home/hunter/\.env|/etc/ssh/|/etc/sudoers|/etc/systemd/system/|/usr/local/s?bin/|/etc/cyber-sentinel/)</field>
+    <description>Cyber Sentinel: security-relevant file changed ($(file))</description>
+    <group>cs_security_change,</group>
+  </rule>
+</group>
