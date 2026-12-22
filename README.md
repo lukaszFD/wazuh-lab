@@ -126,6 +126,34 @@ to disk or printed. The VM has `prevent_destroy`: deleting it (and all Wazuh dat
 - **SSH:** `<vm_user>@<vm-ip>` with the key from `local.yml`; `sudo` without a password. The host key is pinned on first contact
   (`StrictHostKeyChecking=accept-new`); after rebuilding the VM remove the old one with `ssh-keygen -R <vm-ip>`.
 
+## Cyber Sentinel monitoring
+
+The Cyber Sentinel hosts report to this manager as agents `dev_vm`, `uat_vm` and `rpi5-prod`, group `cyber-sentinel`.
+The agents were installed by hand (Wazuh 4.14.11, `apt-mark hold`, enrollment password) — see
+[lukaszFD/cyber-sentinel#173](https://github.com/lukaszFD/cyber-sentinel/issues/173). What runs on the manager for them is
+kept here as copies of the live files; `tests/test_cs_monitoring.yml` checks that they are still equal.
+
+| Copy | Live on the manager | What |
+|---|---|---|
+| `config/manager/shared/cyber-sentinel/agent.conf` | `/var/ossec/etc/shared/cyber-sentinel/agent.conf` | FIM in real time with diffs for configuration, hashes only for `.env`, keys, certificates, Vault config, `pki-renew.json`, SSH host keys; syscollector every 15 min; SSH and sudo from journald |
+| `config/manager/rules/local_rules.xml` | `/var/ossec/etc/rules/local_rules.xml` | 100200 (level 7) stack configuration changed; 100201 (level 12) security-relevant file changed |
+| `config/dashboard/cyber-sentinel-after-deploy.ndjson` | dashboard saved objects `cs-*` | dashboard *Cyber Sentinel — after deploy* and three saved searches |
+
+Enrollment password: `/var/ossec/etc/authd.pass` on the manager (`use_password yes` in `ossec.conf`); its value is
+`vault_wazuh_enrollment_password` in `host_vars/wazuh_vm/vault.yml`.
+
+Restore after a rebuild (on the VM, from a checkout of this repo copied there):
+
+```bash
+sudo /var/ossec/bin/agent_groups -a -g cyber-sentinel -q
+sudo install -o wazuh -g wazuh -m 660 config/manager/shared/cyber-sentinel/agent.conf /var/ossec/etc/shared/cyber-sentinel/agent.conf
+sudo install -o wazuh -g wazuh -m 660 config/manager/rules/local_rules.xml /var/ossec/etc/rules/local_rules.xml
+sudo /var/ossec/bin/wazuh-analysisd -t && sudo systemctl restart wazuh-manager
+# dashboard: Dashboard Management → Saved objects → Import → config/dashboard/cyber-sentinel-after-deploy.ndjson (overwrite)
+```
+
+After a change in the UI or on the manager, export the live file again so the copy and the test stay right.
+
 ## Configuration
 
 All settings are Ansible host_vars of `wazuh_vm`; OpenTofu reads the same YAML.
@@ -176,11 +204,14 @@ ansible/
   host_vars/wazuh_vm/        main.yml, local.yml.example, vault.yml.example
   tools/check_proxmox_token.yml
 tests/test_wazuh.yml         acceptance test
+tests/test_cs_monitoring.yml live Cyber Sentinel rules / group config / dashboard equal the copies
+config/manager/              copies: local_rules.xml, shared/cyber-sentinel/agent.conf
+config/dashboard/            copy: Cyber Sentinel dashboard (saved objects, ndjson)
 ```
 
 ## Roadmap
 
-- Wazuh agents for the Cyber Sentinel hosts and LAN computers
+- Wazuh agents for the LAN computers (Cyber Sentinel hosts: done by hand, see Cyber Sentinel monitoring)
 - Wazuh passwords moved into ansible-vault
 - CI: `tofu validate`, `ansible-lint`, secret scan
 - Automated Wazuh upgrades
